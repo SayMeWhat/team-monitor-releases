@@ -1,0 +1,48 @@
+name: Windows downloads
+on:
+  push:
+    branches: ['incoming/v*']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'SayMeWhat/team-monitor-releases'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify the Windows archive and executable signature
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF_NAME#incoming/}
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          zip=TeamMonitor-Windows-x64.zip
+          diff -u <(printf '%s\n' .env.example LISEZ-MOI.txt TeamMonitor.exe) <(unzip -Z1 "$zip" | LC_ALL=C sort)
+          unzip -p "$zip" TeamMonitor.exe > TeamMonitor.exe
+          node --input-type=module - "$tag" <<'JS'
+          import { createHash, createPublicKey, verify } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          const key = createPublicKey({ format: 'jwk', key: {
+            kty: 'OKP', crv: 'Ed25519', x: 'fO2mYkS4IedvEJRha8GDHYMocE0FSoImQJ_NAQ2aO7M'
+          }});
+          const hash = createHash('sha256').update(readFileSync('TeamMonitor.exe')).digest('hex');
+          const payload = Buffer.from('team-monitor/windows-x64\n' + process.argv[2] + '\n' + hash);
+          const sig = Buffer.from(readFileSync('TeamMonitor.exe.sig', 'utf8').trim(), 'base64');
+          if (!verify(null, payload, key, sig)) throw Error('Invalid Windows release signature');
+          JS
+      - name: Publish signed Windows downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF_NAME#incoming/}
+          zip=TeamMonitor-Windows-x64.zip
+          hash=$(sha256sum "$zip" | cut -d ' ' -f1)
+          gh release create "$tag" "$zip" TeamMonitor.exe TeamMonitor.exe.sig \
+            --target main --latest --title "Team Monitor Windows x64 $tag" \
+            --notes "Extrayez le ZIP et lancez TeamMonitor.exe. Les mises à jour se vérifient sans compte GitHub. Programme sans certificat Authenticode. SHA-256 du ZIP : $hash"
+          # The published release points to main. Remove only this temporary transfer branch.
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha) == "$GITHUB_SHA" ]]; then
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
+          fi
